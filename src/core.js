@@ -319,6 +319,108 @@
     return { needed: false, reason: '' };
   }
 
+  /* ---- Login recovery code + attempt protection ----
+     Recovery code: ASM-XXXX-XXXX-XXXX-XXXX, 16 chars from an unambiguous
+     31-char alphabet (no 0/O/1/I/L) = ~79 bits of entropy. Only its
+     SHA-256 hash is ever stored (see recoveryHashInput); the plain code is
+     shown once to the Admin and never persisted. */
+  const RECOVERY_CHARSET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const RECOVERY_LENGTH = 16;
+  function recoveryRandomByte() {
+    const g = typeof globalThis !== 'undefined' ? globalThis : null;
+    if (g && g.crypto && g.crypto.getRandomValues) {
+      const buf = new Uint8Array(1);
+      g.crypto.getRandomValues(buf);
+      return buf[0];
+    }
+    return Math.floor(Math.random() * 256); // non-crypto fallback, old runtimes only
+  }
+  /* nextByte (optional, for tests): function returning an integer 0-255.
+     Rejection sampling avoids modulo bias: 248 = 31 * 8. */
+  function generateRecoveryCode(nextByte) {
+    const rand = typeof nextByte === 'function' ? nextByte : recoveryRandomByte;
+    let body = '';
+    while (body.length < RECOVERY_LENGTH) {
+      const b = rand() & 0xff;
+      if (b >= 248) continue;
+      body += RECOVERY_CHARSET[b % RECOVERY_CHARSET.length];
+    }
+    return 'ASM-' + body.replace(/(.{4})(?=.)/g, '$1-');
+  }
+  /* Tolerant input: any case, spaces/dashes anywhere, ASM prefix optional. */
+  function normalizeRecoveryCode(input) {
+    let s = String(input == null ? '' : input).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (s.length === RECOVERY_LENGTH + 3 && s.startsWith('ASM')) s = s.slice(3);
+    return s;
+  }
+  function isValidRecoveryCode(input) {
+    const s = normalizeRecoveryCode(input);
+    if (s.length !== RECOVERY_LENGTH) return false;
+    for (const ch of s) if (!RECOVERY_CHARSET.includes(ch)) return false;
+    return true;
+  }
+  /* Exact string that gets SHA-256 hashed for storage/comparison, so the
+     plain code itself is never what is stored. */
+  function recoveryHashInput(input) {
+    return 'afzal-shop-recovery:' + normalizeRecoveryCode(input);
+  }
+
+  /* Attempt lockout state: {failures, lockedUntil} (ms epoch), kept in
+     memory only so a lockout can never brick the shop. After maxFailures
+     wrong attempts the form locks for lockSeconds, then the count resets. */
+  const LOGIN_MAX_FAILURES = 5;
+  const LOGIN_LOCK_SECONDS = 30;
+  function loginLockout(state, now) {
+    const s = state || {};
+    const nowMs = now == null ? Date.now() : num(now);
+    const lockedUntil = num(s.lockedUntil);
+    const remainingMs = Math.max(0, lockedUntil - nowMs);
+    return {
+      locked: remainingMs > 0,
+      remainingSeconds: Math.ceil(remainingMs / 1000),
+      failures: Math.max(0, Math.floor(num(s.failures))),
+      lockedUntil
+    };
+  }
+  function recordLoginFailure(state, now) {
+    const nowMs = now == null ? Date.now() : num(now);
+    const current = loginLockout(state, nowMs);
+    if (current.locked) return Object.assign({}, current, { justLocked: false });
+    const failures = current.failures + 1;
+    if (failures >= LOGIN_MAX_FAILURES) {
+      const lockedUntil = nowMs + LOGIN_LOCK_SECONDS * 1000;
+      return { locked: true, remainingSeconds: LOGIN_LOCK_SECONDS, failures: 0, lockedUntil, justLocked: true };
+    }
+    return { locked: false, remainingSeconds: 0, failures, lockedUntil: 0, justLocked: false };
+  }
+  function recordLoginSuccess() {
+    return { locked: false, remainingSeconds: 0, failures: 0, lockedUntil: 0, justLocked: false };
+  }
+
+  /* Who must prove a current PIN before a PIN change is saved:
+     - changing your own PIN: prove your own current PIN
+     - Admin changing another Admin: prove the acting Admin's own PIN
+     - Admin changing a Cashier: no current PIN needed
+     - no session (login lock off): changing an Admin requires that
+       Admin's current PIN; changing a Cashier does not. */
+  function pinChangeAuth(actor, target) {
+    if (!target) return { required: false, verifyUserId: '', kind: 'none' };
+    if (actor && actor.id === target.id) return { required: true, verifyUserId: actor.id, kind: 'own' };
+    if (target.role === 'Admin') {
+      if (actor) return { required: true, verifyUserId: actor.id, kind: 'actor' };
+      return { required: true, verifyUserId: target.id, kind: 'target' };
+    }
+    return { required: false, verifyUserId: '', kind: 'none' };
+  }
+  function validateNewPin(newPin, confirmPin) {
+    const pin = String(newPin == null ? '' : newPin);
+    if (!/^[0-9]{4,}$/.test(pin)) return { ok: false, error: 'PIN must be at least 4 digits (numbers only).' };
+    if (pin !== String(confirmPin == null ? '' : confirmPin)) {
+      return { ok: false, error: 'New PIN and confirm PIN do not match.' };
+    }
+    return { ok: true, error: '' };
+  }
+
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
   }
@@ -336,6 +438,10 @@
     nextNumber, nextInvoiceNo, nextPurchaseNo, nextReturnNo,
     generateBarcode, encodeCode128, priceForMode, repriceCart, filterStockLog,
     backupReminderNeeded,
+    RECOVERY_CHARSET, RECOVERY_LENGTH, generateRecoveryCode, normalizeRecoveryCode,
+    isValidRecoveryCode, recoveryHashInput,
+    LOGIN_MAX_FAILURES, LOGIN_LOCK_SECONDS, loginLockout, recordLoginFailure, recordLoginSuccess,
+    pinChangeAuth, validateNewPin,
     csvEscape, toCsv, parseCsv, uid, todayStr
   };
 });

@@ -234,3 +234,126 @@ test('stock log filter: newest first, search by product/reason/user', () => {
   assert.strictEqual(C.filterStockLog(log, 'cashier').length, 1);
   assert.strictEqual(C.filterStockLog(log, 'nothing').length, 0);
 });
+
+/* ---- Login recovery code ---- */
+
+test('recovery code format, charset and entropy length', () => {
+  const code = C.generateRecoveryCode();
+  assert.match(code, /^ASM-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const body = C.normalizeRecoveryCode(code);
+  assert.strictEqual(body.length, 16);
+  for (const ch of body) {
+    assert.ok(C.RECOVERY_CHARSET.includes(ch), 'char in charset: ' + ch);
+    assert.ok(!'0O1IL'.includes(ch), 'no ambiguous char: ' + ch);
+  }
+  // 31-char alphabet, 16 chars -> ~79 bits
+  assert.strictEqual(C.RECOVERY_CHARSET.length, 31);
+  assert.ok(16 * Math.log2(31) > 79);
+  // deterministic byte source: rejection sampling skips bytes >= 248
+  const bytes = [248, 255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+  let i = 0;
+  const fixed = C.generateRecoveryCode(() => bytes[i++]);
+  assert.strictEqual(fixed, 'ASM-ABCD-EFGH-JKMN-PQRS');
+  // two real codes differ
+  assert.notStrictEqual(C.generateRecoveryCode(), C.generateRecoveryCode());
+});
+
+test('recovery code normalization: dashes, spaces, case, optional prefix', () => {
+  const code = 'ASM-ABCD-EFGH-JKMN-PQRS';
+  const body = 'ABCDEFGHJKMNPQRS';
+  assert.strictEqual(C.normalizeRecoveryCode(code), body);
+  assert.strictEqual(C.normalizeRecoveryCode('asm abcd efgh jkmn pqrs'), body);
+  assert.strictEqual(C.normalizeRecoveryCode('abcd-efgh-jkmn-pqrs'), body);
+  assert.strictEqual(C.normalizeRecoveryCode('  ABCDEFGHJKMNPQRS  '), body);
+  assert.strictEqual(C.normalizeRecoveryCode(''), '');
+  assert.strictEqual(C.normalizeRecoveryCode(null), '');
+  assert.ok(C.isValidRecoveryCode(code));
+  assert.ok(C.isValidRecoveryCode('abcd efgh jkmn pqrs'));
+  assert.ok(!C.isValidRecoveryCode('ASM-ABCD-EFGH-JKMN')); // too short
+  assert.ok(!C.isValidRecoveryCode('ASM-ABCD-EFGH-JKMN-PQR0')); // 0 not in charset
+  assert.ok(!C.isValidRecoveryCode('ASM-ABCD-EFGH-JKMN-PQRO')); // O not in charset
+  assert.ok(!C.isValidRecoveryCode(''));
+});
+
+test('recovery hash input: hash-only storage, normalization-stable', () => {
+  const a = C.recoveryHashInput('ASM-ABCD-EFGH-JKMN-PQRS');
+  const b = C.recoveryHashInput('abcd efgh jkmn pqrs');
+  assert.strictEqual(a, b); // same code typed differently hashes the same
+  assert.strictEqual(a, 'afzal-shop-recovery:ABCDEFGHJKMNPQRS');
+  assert.notStrictEqual(a, C.recoveryHashInput('ASM-ABCD-EFGH-JKMN-PQRT'));
+  // distinct prefix from PIN hashing, so a recovery hash can never
+  // be confused with / replayed as a PIN hash
+  assert.ok(!a.startsWith('afzal-shop:2'));
+});
+
+/* ---- Login attempt lockout ---- */
+
+test('login lockout: 5 failures lock for 30 seconds, then reset', () => {
+  const t0 = 1000000;
+  let state = { failures: 0, lockedUntil: 0 };
+  for (let n = 1; n <= 4; n++) {
+    state = C.recordLoginFailure(state, t0);
+    assert.strictEqual(state.locked, false);
+    assert.strictEqual(state.failures, n);
+    assert.strictEqual(state.justLocked, false);
+  }
+  state = C.recordLoginFailure(state, t0); // 5th failure
+  assert.strictEqual(state.locked, true);
+  assert.strictEqual(state.justLocked, true);
+  assert.strictEqual(state.remainingSeconds, 30);
+  assert.strictEqual(state.lockedUntil, t0 + 30000);
+  // still locked at +29s, failures during lockout do not extend it
+  const during = C.recordLoginFailure(state, t0 + 29000);
+  assert.strictEqual(during.locked, true);
+  assert.strictEqual(during.remainingSeconds, 1);
+  assert.strictEqual(during.lockedUntil, t0 + 30000);
+  assert.strictEqual(C.loginLockout(state, t0 + 29999).locked, true);
+  // free again at +30s with a fresh attempt count
+  const after = C.loginLockout(state, t0 + 30000);
+  assert.strictEqual(after.locked, false);
+  assert.strictEqual(after.remainingSeconds, 0);
+  const retry = C.recordLoginFailure(state, t0 + 30000);
+  assert.strictEqual(retry.failures, 1);
+  assert.strictEqual(retry.locked, false);
+  // success clears everything
+  assert.deepStrictEqual(C.recordLoginSuccess(),
+    { locked: false, remainingSeconds: 0, failures: 0, lockedUntil: 0, justLocked: false });
+  // empty/garbage state is safe
+  assert.strictEqual(C.loginLockout(null, t0).locked, false);
+  assert.strictEqual(C.loginLockout({}, t0).failures, 0);
+});
+
+/* ---- Safer PIN change ---- */
+
+test('pinChangeAuth: who must prove a current PIN', () => {
+  const admin = { id: 'a1', role: 'Admin' };
+  const admin2 = { id: 'a2', role: 'Admin' };
+  const cashier = { id: 'c1', role: 'Cashier' };
+  // own PIN: prove own current PIN
+  assert.deepStrictEqual(C.pinChangeAuth(admin, admin),
+    { required: true, verifyUserId: 'a1', kind: 'own' });
+  assert.deepStrictEqual(C.pinChangeAuth(cashier, cashier),
+    { required: true, verifyUserId: 'c1', kind: 'own' });
+  // Admin changing another Admin: prove acting Admin's PIN
+  assert.deepStrictEqual(C.pinChangeAuth(admin, admin2),
+    { required: true, verifyUserId: 'a1', kind: 'actor' });
+  // Admin changing a Cashier: no current PIN needed (the reset path)
+  assert.deepStrictEqual(C.pinChangeAuth(admin, cashier),
+    { required: false, verifyUserId: '', kind: 'none' });
+  // no session (login lock off): Admin target still protected, Cashier not
+  assert.deepStrictEqual(C.pinChangeAuth(null, admin),
+    { required: true, verifyUserId: 'a1', kind: 'target' });
+  assert.deepStrictEqual(C.pinChangeAuth(null, cashier),
+    { required: false, verifyUserId: '', kind: 'none' });
+});
+
+test('validateNewPin: 4+ digits and confirm match', () => {
+  assert.deepStrictEqual(C.validateNewPin('1234', '1234'), { ok: true, error: '' });
+  assert.strictEqual(C.validateNewPin('123456', '123456').ok, true);
+  assert.strictEqual(C.validateNewPin('123', '123').ok, false);
+  assert.strictEqual(C.validateNewPin('12a4', '12a4').ok, false);
+  assert.strictEqual(C.validateNewPin('', '').ok, false);
+  assert.strictEqual(C.validateNewPin(null, null).ok, false);
+  assert.strictEqual(C.validateNewPin('1234', '1235').ok, false);
+  assert.match(C.validateNewPin('1234', '9999').error, /do not match/);
+});

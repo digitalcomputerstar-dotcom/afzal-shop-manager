@@ -13,7 +13,8 @@ function defaultState() {
     settings: { shopName: '', owner: '', phone: '', address: '', currency: 'Rs.',
       taxPercent: 0, receiptFooter: 'Thank you for shopping with us!', paperSize: '80mm',
       allowNegativeStock: false, loginLock: false, theme: 'light', sidebarCollapsed: false,
-      priceMode: 'retail', backupBannerDismissedOn: '', lastExportAt: '' },
+      priceMode: 'retail', backupBannerDismissedOn: '', lastExportAt: '',
+      recoveryHash: '', recoveryCreatedAt: '', recoveryBannerDismissedOn: '' },
     products: [], customers: [], suppliers: [], sales: [], returns: [],
     purchases: [], expenses: [], users: [], heldBills: [], stockLog: [],
     customerPayments: [], supplierPayments: [],
@@ -31,6 +32,10 @@ let purchaseDraft = null;
 let backupStatus = null; /* from main-process config: folder, last backup/export */
 let externalWarned = false; /* warn once per failure streak, not on every save */
 let recoveredInfo = null; /* set when data was auto-recovered from a backup */
+let authGuard = { failures: 0, lockedUntil: 0 }; /* login/recovery attempts, memory only */
+let lockTimer = null;
+let recoveryModalOpen = false; /* one-time recovery code must be saved before closing */
+let recoveryDoneCb = null;
 
 const money = (v) => C.formatMoney(v, S.settings.currency || 'Rs.');
 const today = () => C.todayStr();
@@ -181,16 +186,50 @@ function printHtml(html) {
   $('#print-area').innerHTML = html;
   setTimeout(() => window.print(), 60);
 }
-async function hashPin(pin) {
+async function sha256Hex(text) {
   try {
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('afzal-shop:' + pin));
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
   } catch (e) {
     let h = 0x811c9dc5;
-    const s = 'afzal-shop:' + pin;
-    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
     return 'fnv' + (h >>> 0).toString(16);
   }
+}
+const hashPin = (pin) => sha256Hex('afzal-shop:' + pin);
+/* Only this hash is stored — never the plain recovery code. */
+const hashRecoveryCode = (code) => sha256Hex(C.recoveryHashInput(code));
+
+/* Generate a fresh recovery code, store only its hash, return the plain
+   code for one-time display. Any previous code stops working. */
+async function generateRecoveryCode() {
+  const code = C.generateRecoveryCode();
+  S.settings.recoveryHash = await hashRecoveryCode(code);
+  S.settings.recoveryCreatedAt = new Date().toISOString();
+  save();
+  return code;
+}
+function showRecoveryCodeModal(code, onDone) {
+  recoveryModalOpen = true;
+  recoveryDoneCb = onDone || null;
+  openModal(
+    '<div class="modal-head"><h2>Your recovery code</h2></div>' +
+    '<p>If the Admin ever forgets the PIN, this code is the only way back in. ' +
+    'It is shown <b>only this once</b> — the app stores only a secure hash of it, ' +
+    'so nobody (not even us) can show it to you again.</p>' +
+    '<div class="recovery-code" id="recovery-code-text">' + esc(code) + '</div>' +
+    '<div style="text-align:center;margin:10px 0">' +
+      '<button type="button" class="btn" data-act="recovery-copy">Copy code</button></div>' +
+    '<p class="muted">Write it in the shop diary or save it in your phone notes. ' +
+    'Keep it private — anyone with this code can reset the Admin PIN.</p>' +
+    '<label class="checkline" style="margin:14px 0">' +
+      '<input type="checkbox" id="recovery-saved-check"> I have saved this code</label>' +
+    '<div class="modal-foot">' +
+      '<button type="button" class="btn primary" id="recovery-done-btn" data-act="recovery-saved" disabled>Done</button>' +
+    '</div>');
+  const check = $('#recovery-saved-check');
+  const doneBtn = $('#recovery-done-btn');
+  if (check && doneBtn) check.addEventListener('change', () => { doneBtn.disabled = !check.checked; });
 }
 function downloadCsv(name, rows) {
   const text = C.toCsv(rows);
@@ -251,27 +290,123 @@ function renderSetup() {
     if (d.demo) loadDemoData();
     save(); render();
     toast('Welcome to Afzal Shop Manager!');
+    if (d.loginLock) {
+      const code = await generateRecoveryCode();
+      showRecoveryCodeModal(code);
+    }
   });
+}
+function authLockHtml() {
+  const lock = C.loginLockout(authGuard);
+  if (!lock.locked) return '';
+  return '<p class="lockout-note" id="lockout-note">Too many wrong attempts. ' +
+    'Please wait <b id="lockout-seconds">' + lock.remainingSeconds + '</b> seconds and try again.</p>';
+}
+function startLockCountdown(rerender) {
+  clearInterval(lockTimer);
+  if (!C.loginLockout(authGuard).locked) return;
+  lockTimer = setInterval(() => {
+    const lock = C.loginLockout(authGuard);
+    const sec = $('#lockout-seconds');
+    if (!lock.locked) { clearInterval(lockTimer); rerender(); return; }
+    if (sec) sec.textContent = lock.remainingSeconds;
+    else { clearInterval(lockTimer); rerender(); }
+  }, 500);
+}
+function noteAuthFailure(rerender) {
+  authGuard = C.recordLoginFailure(authGuard);
+  if (authGuard.justLocked) {
+    toast('Too many wrong attempts. Locked for ' + C.LOGIN_LOCK_SECONDS + ' seconds.', true);
+    rerender();
+  } else {
+    const left = C.LOGIN_MAX_FAILURES - authGuard.failures;
+    toast('Wrong PIN/code. ' + left + ' attempt(s) left before a short lock.', true);
+  }
 }
 function renderLogin() {
   const opts = S.users.map((u) => '<option value="' + u.id + '">' + esc(u.name) + ' (' + esc(u.role) + ')</option>').join('');
+  const locked = C.loginLockout(authGuard).locked;
   $('#app').innerHTML =
   '<div class="center-wrap"><div class="setup-card" style="max-width:430px">' +
     '<div class="logo-line"><div class="logo-badge">' + icon('lock','ic-xl') + '</div></div>' +
     '<h1>' + esc(S.settings.shopName || 'Afzal Shop Manager') + '</h1>' +
     '<p class="subtitle">Select user and enter PIN</p>' +
+    authLockHtml() +
     '<form id="login-form">' +
-      field('User', '<select name="userId">' + opts + '</select>') +
-      field('PIN', inp('pin', '', 'password', 'required inputmode="numeric" autofocus')) +
-      '<button class="btn primary big" style="width:100%" type="submit">Login</button>' +
-    '</form></div></div>';
+      field('User', '<select name="userId"' + (locked ? ' disabled' : '') + '>' + opts + '</select>') +
+      field('PIN', inp('pin', '', 'password', 'required inputmode="numeric" autofocus' + (locked ? ' disabled' : ''))) +
+      '<button class="btn primary big" style="width:100%" type="submit"' + (locked ? ' disabled' : '') + '>Login</button>' +
+    '</form>' +
+    '<div style="text-align:center;margin-top:16px">' +
+      '<button type="button" class="link-btn" data-act="forgot-pin">Forgot PIN?</button>' +
+      '<div class="muted" style="font-size:12.5px;margin-top:6px">' +
+      'Admin can reset with the recovery code. Cashier? Ask Admin to reset your PIN.</div>' +
+    '</div></div></div>';
+  startLockCountdown(renderLogin);
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (C.loginLockout(authGuard).locked) return;
     const d = formData(e.target);
     const user = byId(S.users, d.userId);
-    if (!user || (await hashPin(d.pin)) !== user.pinHash) return toast('Wrong PIN. Try again.', true);
+    if (!user || (await hashPin(d.pin)) !== user.pinHash) return noteAuthFailure(renderLogin);
+    authGuard = C.recordLoginSuccess();
     sessionUser = user; page = 'dashboard'; render();
     toast('Welcome, ' + user.name);
+  });
+}
+function renderForgotPin() {
+  const admins = S.users.filter((u) => u.role === 'Admin');
+  const locked = C.loginLockout(authGuard).locked;
+  const hasCode = !!S.settings.recoveryHash;
+  $('#app').innerHTML =
+  '<div class="center-wrap"><div class="setup-card" style="max-width:460px">' +
+    '<div class="logo-line"><div class="logo-badge">' + icon('lock','ic-xl') + '</div></div>' +
+    '<h1>Reset Admin PIN</h1>' +
+    '<p class="subtitle">Enter your recovery code to set a new Admin PIN. ' +
+    'Cashier? Ask Admin to reset your PIN from Users &amp; Roles.</p>' +
+    authLockHtml() +
+    (hasCode
+      ? '<form id="forgot-form">' +
+          field('Admin user', '<select name="userId"' + (locked ? ' disabled' : '') + '>' +
+            admins.map((u) => '<option value="' + u.id + '">' + esc(u.name) + ' (Admin)</option>').join('') +
+            '</select>') +
+          field('Recovery code', inp('code', '', 'text',
+            'required autocomplete="off" placeholder="ASM-XXXX-XXXX-XXXX-XXXX"' + (locked ? ' disabled' : ''))) +
+          field('New PIN (4+ digits)', inp('pin', '', 'password',
+            'required inputmode="numeric"' + (locked ? ' disabled' : ''))) +
+          field('Type new PIN again', inp('confirm', '', 'password',
+            'required inputmode="numeric"' + (locked ? ' disabled' : ''))) +
+          '<button class="btn primary big" style="width:100%" type="submit"' +
+            (locked ? ' disabled' : '') + '>Reset PIN</button>' +
+        '</form>'
+      : '<p class="lockout-note">No recovery code has been set up for this shop yet, ' +
+        'so the PIN cannot be reset here. If you still know an Admin PIN, log in and ' +
+        'create a recovery code from Users &amp; Roles.</p>') +
+    '<div style="text-align:center;margin-top:16px">' +
+      '<button type="button" class="link-btn" data-act="back-to-login">Back to login</button>' +
+    '</div></div></div>';
+  startLockCountdown(renderForgotPin);
+  const form = $('#forgot-form');
+  if (!form) return;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (C.loginLockout(authGuard).locked) return;
+    const d = formData(e.target);
+    const valid = C.validateNewPin(d.pin, d.confirm);
+    if (!valid.ok) return toast(valid.error, true);
+    const codeOk = C.isValidRecoveryCode(d.code) &&
+      (await hashRecoveryCode(d.code)) === S.settings.recoveryHash;
+    if (!codeOk) return noteAuthFailure(renderForgotPin);
+    const admin = byId(S.users, d.userId);
+    if (!admin || admin.role !== 'Admin') return toast('Select an Admin user.', true);
+    admin.pinHash = await hashPin(d.pin);
+    authGuard = C.recordLoginSuccess();
+    /* The used code is spent: issue a fresh one and show it once. */
+    const newCode = await generateRecoveryCode();
+    save();
+    renderLogin();
+    toast('Admin PIN reset for ' + admin.name + '. Log in with your new PIN.');
+    showRecoveryCodeModal(newCode);
   });
 }
 
@@ -370,6 +505,16 @@ function backupBannerHtml(admin) {
     '<button class="btn primary sm" data-act="backup-settings">Set up backup</button>' +
     '<button class="x-btn" data-act="backup-banner-dismiss" aria-label="Dismiss for today">&times;</button></div>';
 }
+function recoveryBannerHtml(admin) {
+  if (!admin || !S.settings.loginLock || S.settings.recoveryHash) return '';
+  if (S.settings.recoveryBannerDismissedOn === today()) return '';
+  return '<div class="backup-banner">' + icon('lock', 'ic-lg') +
+    '<div class="backup-banner-text"><b>Login recovery</b><div>' +
+    'No recovery code is set yet. Create one now — if the Admin PIN is ever ' +
+    'forgotten, the recovery code is the only way back in.</div></div>' +
+    '<button class="btn primary sm" data-act="recovery-generate">Create recovery code</button>' +
+    '<button class="x-btn" data-act="recovery-banner-dismiss" aria-label="Dismiss for today">&times;</button></div>';
+}
 function viewDashboard(el) {
   const t = today(), monthStart = t.slice(0, 8) + '01';
   const day = C.aggregateReports(S, t, t);
@@ -403,6 +548,7 @@ function viewDashboard(el) {
       { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
       '<button class="btn primary" data-act="nav" data-page="pos">+ New Bill (F2)</button>') +
     backupBannerHtml(admin) +
+    recoveryBannerHtml(admin) +
     '<div class="cards">' +
       card('Today sales', money(day.netSales), day.salesCount + ' invoice(s)', false, 'receipt') +
       card('This month sales', money(month.netSales), month.salesCount + ' invoice(s)', false, 'calendar') +
@@ -1126,6 +1272,29 @@ function viewUsers(el) {
           '<td class="right"><button class="btn sm" data-act="user-pin" data-id="' + u.id + '">Change PIN</button> ' +
           '<button class="btn sm ghost-danger" data-act="user-delete" data-id="' + u.id + '">Delete</button></td></tr>').join('') + '</table>'
       : emptyState('lock', 'No users yet. Add an Admin user, then enable the login lock.')) +
+  '</div>' +
+  recoveryPanelHtml();
+}
+function recoveryPanelHtml() {
+  const hasAdmin = S.users.some((u) => u.role === 'Admin');
+  const set = !!S.settings.recoveryHash;
+  return '<div class="panel"><h2>Login recovery code</h2>' +
+    '<p class="muted">If the Admin forgets the PIN, the recovery code resets it from ' +
+    'the login screen (<b>Forgot PIN?</b>). Only a secure hash of the code is stored; ' +
+    'the code itself is shown once when created. A Cashier who forgets their PIN ' +
+    'asks the Admin to reset it with <b>Change PIN</b> above.</p>' +
+    '<p>Recovery code: ' +
+      (set
+        ? '<span class="badge green">Set</span> <span class="muted">created ' +
+          esc(fmtWhen(S.settings.recoveryCreatedAt)) + '</span>'
+        : '<span class="badge amber">Not set</span>' +
+          (S.settings.loginLock
+            ? ' <span class="muted">— create one now, before a PIN is forgotten.</span>' : '')) +
+    '</p>' +
+    '<button class="btn' + (set ? '' : ' primary') + '" data-act="recovery-generate"' +
+      (hasAdmin ? '' : ' disabled') + '>' +
+      (set ? 'Generate new recovery code' : 'Create recovery code') + '</button>' +
+    (hasAdmin ? '' : ' <span class="muted">Add an Admin user first.</span>') +
   '</div>';
 }
 function userFormModal() {
@@ -1281,8 +1450,53 @@ const ACTIONS = {
   'set-theme': (el) => { S.settings.theme = el.dataset.theme; applyTheme(); save(); render(); },
   'toggle-sidebar': () => { S.settings.sidebarCollapsed = !S.settings.sidebarCollapsed; save(); render(); },
   'logout': () => { sessionUser = null; cart = []; render(); },
-  'close-modal': () => closeModal(),
-  'modal-back': (el, e) => { if (e.target === el) closeModal(); },
+  'forgot-pin': () => renderForgotPin(),
+  'back-to-login': () => renderLogin(),
+  'recovery-copy': async () => {
+    const el = $('#recovery-code-text');
+    if (!el) return;
+    try {
+      await navigator.clipboard.writeText(el.textContent.trim());
+      toast('Recovery code copied. Save it somewhere safe.');
+    } catch (e) {
+      toast('Copy failed — write the code down carefully.', true);
+    }
+  },
+  'recovery-saved': () => {
+    const check = $('#recovery-saved-check');
+    if (!check || !check.checked) return toast('Tick "I have saved this code" first.', true);
+    recoveryModalOpen = false;
+    const cb = recoveryDoneCb; recoveryDoneCb = null;
+    closeModal(); render();
+    if (cb) cb();
+  },
+  'recovery-generate': () => {
+    if (!S.users.some((u) => u.role === 'Admin'))
+      return toast('Add an Admin user first, then create a recovery code.', true);
+    const make = async () => {
+      const code = await generateRecoveryCode();
+      render();
+      showRecoveryCodeModal(code);
+    };
+    if (S.settings.recoveryHash) {
+      confirmDialog('Generate a new recovery code?',
+        'The old recovery code will stop working immediately. Make sure you save the new one.',
+        'Generate new code', make);
+    } else make();
+  },
+  'recovery-banner-dismiss': () => {
+    S.settings.recoveryBannerDismissedOn = today();
+    save(); render();
+  },
+  'close-modal': () => {
+    if (recoveryModalOpen) return toast('Save the recovery code first, then tick the box.', true);
+    closeModal();
+  },
+  'modal-back': (el, e) => {
+    if (e.target !== el) return;
+    if (recoveryModalOpen) return toast('Save the recovery code first, then tick the box.', true);
+    closeModal();
+  },
   'confirm-yes': () => { const cb = confirmCb; confirmCb = null; closeModal(); if (cb) cb(); },
 
   /* POS */
@@ -1597,14 +1811,35 @@ const ACTIONS = {
   },
   'user-pin': (el) => {
     const u = byId(S.users, el.dataset.id);
+    const auth = C.pinChangeAuth(sessionUser, u);
+    const verifyUser = auth.required ? byId(S.users, auth.verifyUserId) : null;
+    const currentLabel = auth.kind === 'own'
+      ? 'Your current PIN *'
+      : auth.kind === 'target'
+        ? 'Current PIN for ' + u.name + ' *'
+        : 'Your Admin PIN (' + (verifyUser ? verifyUser.name : 'Admin') + ') *';
     openModal(modalHead('Change PIN — ' + u.name) +
-      '<form id="pin-form">' + field('New PIN (4+ digits)', inp('pin', '', 'password', 'required inputmode="numeric"')) +
+      (auth.required
+        ? '<p class="muted">For safety, enter the current PIN to confirm this change.</p>'
+        : '<p class="muted">Admin reset: no current PIN needed for a Cashier.</p>') +
+      '<form id="pin-form">' +
+      (auth.required
+        ? field(currentLabel, inp('currentPin', '', 'password', 'required inputmode="numeric" autocomplete="current-password"'))
+        : '') +
+      field('New PIN (4+ digits)', inp('pin', '', 'password', 'required inputmode="numeric" autocomplete="new-password"')) +
+      field('Type new PIN again', inp('confirm', '', 'password', 'required inputmode="numeric" autocomplete="new-password"')) +
       '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
       '<button class="btn primary" type="submit">Save PIN</button></div></form>');
     $('#pin-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const d = formData(e.target);
-      if (String(d.pin).length < 4) return toast('PIN must be at least 4 digits.', true);
+      const valid = C.validateNewPin(d.pin, d.confirm);
+      if (!valid.ok) return toast(valid.error, true);
+      if (auth.required) {
+        if (!verifyUser || (await hashPin(d.currentPin)) !== verifyUser.pinHash) {
+          return toast('Current PIN is wrong. PIN not changed.', true);
+        }
+      }
       u.pinHash = await hashPin(d.pin);
       save(); closeModal(); toast('PIN changed for ' + u.name + '.');
     });
@@ -1797,7 +2032,7 @@ function keepFocus(rerender) {
     if (next) { next.focus(); try { next.setSelectionRange(posn, posn); } catch (err) {} }
   }
 }
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
   const el = e.target.closest('[data-change]');
   if (!el) return;
   const kind = el.dataset.change, i = +el.dataset.i;
@@ -1822,6 +2057,11 @@ document.addEventListener('change', (e) => {
     S.settings.loginLock = el.checked;
     save(); render();
     toast(el.checked ? 'Login lock enabled.' : 'Login lock disabled.');
+    if (el.checked && !S.settings.recoveryHash) {
+      const code = await generateRecoveryCode();
+      render();
+      showRecoveryCodeModal(code);
+    }
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -1831,7 +2071,10 @@ document.addEventListener('keydown', (e) => {
     const s = $('#pos-search'); if (s) s.focus();
   }
   if (e.key === 'F9' && page === 'pos') { e.preventDefault(); completeSale(); }
-  if (e.key === 'Escape') closeModal();
+  if (e.key === 'Escape') {
+    if (recoveryModalOpen) return toast('Save the recovery code first, then tick the box.', true);
+    closeModal();
+  }
 });
 
 loadState().then(async () => {

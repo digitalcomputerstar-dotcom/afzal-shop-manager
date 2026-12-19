@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.0.2 — Login recovery (forgot PIN)
+
+- **Recovery code:** enabling the login lock (first-run setup or Users &
+  Roles) now generates a one-time recovery code
+  (`ASM-XXXX-XXXX-XXXX-XXXX`, unambiguous characters, ~79 bits of entropy).
+  It is shown once with a Copy button and an "I have saved this code"
+  confirmation; only its SHA-256 hash is stored, never the plain code.
+  Users & Roles shows recovery status (set/not set + created date) with
+  Generate/Regenerate (regenerating invalidates the old code). Shops
+  upgrading from v1.0.1 without a code get a dashboard reminder (Admin
+  only, dismissible for the day) until one is created.
+- **Forgot PIN flow:** login screen gains **Forgot PIN?** — enter the
+  recovery code (any case, dashes/spaces optional), choose the Admin user,
+  set a new PIN; a fresh recovery code is then issued and the used one
+  stops working. Cashiers are told to ask the Admin to reset their PIN.
+- **Attempt protection:** 5 wrong PIN or recovery-code attempts lock the
+  login form for 30 seconds with a countdown (in-memory only, so it can
+  never permanently lock the shop out).
+- **Safer PIN change:** changing your own PIN, or another Admin's, requires
+  the current PIN; Admin resetting a Cashier's PIN does not. New PINs are
+  typed twice to confirm.
+- Reminder in README: the encrypted-backup password cannot be reset, by
+  design.
+
 ## v1.0.1 — Lifetime data safety
 
 - **Backup folder (Google Drive / OneDrive / USB):** choose a folder once in

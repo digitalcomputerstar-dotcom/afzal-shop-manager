@@ -11,9 +11,9 @@ everything below works out of the box, in PKR (or any currency symbol you set).
 
 ### 👉 [Download the latest release](https://github.com/digitalcomputerstar-dotcom/afzal-shop-manager/releases/latest)
 
-- **Installer** (`Afzal Shop Manager-1.0.1-x64.exe`) — recommended; adds
+- **Installer** (`Afzal Shop Manager-1.0.2-x64.exe`) — recommended; adds
   Desktop and Start Menu shortcuts.
-- **Portable** (`Afzal Shop Manager-1.0.1-Portable.exe`) — runs without
+- **Portable** (`Afzal Shop Manager-1.0.2-Portable.exe`) — runs without
   installing, e.g. from a USB drive.
 
 **Install:** download the installer → double-click → follow the setup wizard →
@@ -95,6 +95,20 @@ name (and can load demo data to explore).
 - Local users: **Admin** and **Cashier**, optional PIN login lock
   (PINs stored only as SHA-256 hashes). Cashiers cannot open Settings/Users,
   delete products, void sales or see profit figures.
+- **Forgot PIN? Recovery code:** when the login lock is first enabled, the
+  app shows a one-time **recovery code** (`ASM-XXXX-XXXX-XXXX-XXXX`) — write
+  it in the shop diary or save it in your phone. Only a secure hash of the
+  code is stored, so it can never be shown again. If the Admin forgets the
+  PIN: login screen → **Forgot PIN?** → enter the recovery code → set a new
+  Admin PIN (a fresh recovery code is then issued; the old one stops
+  working). A Cashier who forgets their PIN asks the Admin to reset it in
+  **Users & Roles → Change PIN**. Changing your own PIN (or another Admin's)
+  requires the current PIN; the login form locks for 30 seconds after 5
+  wrong PIN/code attempts. Existing shops upgrading without a recovery code
+  get a dashboard reminder to create one.
+- Note: the **encrypted-backup password cannot be reset** — by design.
+  Nobody can open a `.afzalbackup` file without its password, so keep that
+  password safe too.
 - **Lifetime data safety:** choose a Google Drive / OneDrive / USB backup
   folder once and a backup copy is saved there automatically every day
   (dated copies, last 30 kept) — restore your full shop on any PC, any time
