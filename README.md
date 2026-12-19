@@ -21,8 +21,16 @@ open **Afzal Shop Manager** from the Desktop. First run asks for your shop
 name (and can load demo data to explore).
 
 > Windows may show a "Windows protected your PC" SmartScreen message because
-> the app is not code-signed. Click **More info → Run anyway**. This is normal
-> for independently published software.
+> the app is not code-signed yet. Click **More info → Run anyway**. This is
+> normal for independently published software.
+>
+> **Smart App Control blocked the app?** Some Windows 11 PCs block unsigned
+> apps completely, with no "Run anyway" button. To install: open
+> **Windows Security → App & browser control → Smart App Control settings**,
+> choose **Off**, confirm, then run the installer again. Microsoft Defender
+> and SmartScreen keep protecting your PC, and on an up-to-date Windows 11
+> you can turn Smart App Control back on later from the same screen. Code
+> signing for future releases is being arranged so this step won't be needed.
 
 ## Screenshots
 
@@ -188,6 +196,16 @@ local JSON file via a locked-down preload bridge
 Releases are built by GitHub Actions: pushing a `v*` tag builds the Windows
 installer + portable exe on `windows-latest` and attaches them to a GitHub
 Release. CI runs the tests on Windows and Ubuntu for every push/PR.
+
+## Code signing policy
+
+Only Windows installers and portable executables built by GitHub Actions from
+tagged releases of this public repository are published for download. No
+locally built binaries are released. The project is maintained by **Afzal**
+(author, reviewer and release approver). Free code signing for this
+open-source project is being arranged through the SignPath Foundation; until
+signed builds are published, Windows may warn that the publisher is unknown
+(see the install note above).
 
 ## Licence
 
