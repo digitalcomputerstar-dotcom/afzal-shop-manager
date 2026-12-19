@@ -298,6 +298,27 @@
       .sort((a, b) => String(b.timestamp || b.date || '').localeCompare(String(a.timestamp || a.date || '')));
   }
 
+  /* ---- Backup reminder (dashboard banner) ----
+     info: {folder, lastExternalBackupAt, lastExportAt} ISO strings or null.
+     Needed when: no external backup folder set, OR last successful
+     external backup is missing / older than 7 days, OR a manual backup
+     was never exported. Reason is the first matching cause. */
+  function backupReminderNeeded(info, now) {
+    const i = info || {};
+    const nowMs = now ? new Date(now).getTime() : Date.now();
+    const ageDays = (iso) => {
+      if (!iso) return Infinity;
+      const t = new Date(iso).getTime();
+      return Number.isFinite(t) ? (nowMs - t) / 86400000 : Infinity;
+    };
+    if (!i.folder) return { needed: true, reason: 'no-folder' };
+    if (ageDays(i.lastExternalBackupAt) > 7) {
+      return { needed: true, reason: i.lastExternalBackupAt ? 'stale' : 'never-backed-up' };
+    }
+    if (!i.lastExportAt) return { needed: true, reason: 'never-exported' };
+    return { needed: false, reason: '' };
+  }
+
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
   }
@@ -314,6 +335,7 @@
     inRange, aggregateReports, stockValue,
     nextNumber, nextInvoiceNo, nextPurchaseNo, nextReturnNo,
     generateBarcode, encodeCode128, priceForMode, repriceCart, filterStockLog,
+    backupReminderNeeded,
     csvEscape, toCsv, parseCsv, uid, todayStr
   };
 });

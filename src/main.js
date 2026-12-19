@@ -2,11 +2,20 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const backupCrypto = require('./backupCrypto');
+const B = require('./backupUtils');
 
 let mainWindow = null;
 
+const LOCAL_BACKUP_KEEP = 30;
+const EXTERNAL_BACKUP_KEEP = 30;
+
 function dataFile() { return path.join(app.getPath('userData'), 'afzal-shop-data.json'); }
 function backupDir() { return path.join(app.getPath('userData'), 'backups'); }
+/* Backup settings live apart from shop data so the chosen backup folder
+   survives a data reset/import and is never inside the backup itself. */
+function configFile() { return path.join(app.getPath('userData'), 'afzal-shop-config.json'); }
 
 function atomicWrite(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -15,19 +24,107 @@ function atomicWrite(file, text) {
   fs.renameSync(tmp, file);
 }
 
+/* ---------- Config (backup folder + backup status) ---------- */
+function readConfig() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configFile(), 'utf8'));
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (e) { return {}; }
+}
+function writeConfig(patch) {
+  const next = Object.assign({}, readConfig(), patch);
+  try { atomicWrite(configFile(), JSON.stringify(next, null, 2)); } catch (e) { /* non-fatal */ }
+  return next;
+}
+
+/* ---------- Local auto-backups (last 30 days, on this PC) ---------- */
 function autoBackup(text) {
   try {
     const dir = backupDir();
     fs.mkdirSync(dir, { recursive: true });
-    const today = new Date().toISOString().slice(0, 10);
-    const file = path.join(dir, 'backup-' + today + '.json');
-    if (!fs.existsSync(file)) atomicWrite(file, text);
-    const files = fs.readdirSync(dir).filter((f) => /^backup-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
-    while (files.length > 7) {
-      const old = files.shift();
-      try { fs.unlinkSync(path.join(dir, old)); } catch (e) { /* ignore */ }
-    }
+    /* Today's file always holds today's latest saved state. */
+    atomicWrite(path.join(dir, B.localBackupName()), text);
+    B.filesToPrune(fs.readdirSync(dir), LOCAL_BACKUP_KEEP, B.LOCAL_BACKUP_RE)
+      .forEach((old) => { try { fs.unlinkSync(path.join(dir, old)); } catch (e) { /* ignore */ } });
   } catch (e) { /* backup failure must not break saving */ }
+}
+function localBackupInfo() {
+  try {
+    const dir = backupDir();
+    if (!fs.existsSync(dir)) return { count: 0, latest: null, folder: dir };
+    const files = fs.readdirSync(dir).filter((f) => B.LOCAL_BACKUP_RE.test(f)).sort();
+    let latest = null;
+    if (files.length) {
+      const f = files[files.length - 1];
+      latest = { name: f, modified: fs.statSync(path.join(dir, f)).mtime.toISOString() };
+    }
+    return { count: files.length, latest, folder: dir };
+  } catch (e) { return { count: 0, latest: null, folder: backupDir() }; }
+}
+
+/* ---------- External backup folder (Google Drive / OneDrive / USB) ----------
+   Plain JSON copies inside the folder the user chose: that folder is
+   protected by their own Google/Microsoft account or physical USB.
+   We deliberately do NOT store a backup password to encrypt these
+   automatically; password-encrypted export is a manual option instead. */
+let lastExternalHash = '';
+let lastExternalFolder = '';
+
+function folderInfo() {
+  const cfg = readConfig();
+  const folder = cfg.backupFolder || null;
+  let exists = false;
+  if (folder) {
+    try { exists = fs.statSync(folder).isDirectory(); } catch (e) { exists = false; }
+  }
+  return {
+    folder,
+    exists,
+    lastExternalBackupAt: cfg.lastExternalBackupAt || null,
+    lastExternalStatus: cfg.lastExternalStatus || null,
+    lastExportAt: cfg.lastExportAt || null,
+    local: localBackupInfo()
+  };
+}
+
+/* Write dated + latest copies to the external folder.
+   Never throws: returns {configured, ok, error, at}. */
+function writeExternalBackup(text, force) {
+  const cfg = readConfig();
+  const folder = cfg.backupFolder || null;
+  const at = new Date().toISOString();
+  if (!folder) return { configured: false, ok: false, error: 'No backup folder set.', at };
+  const hash = crypto.createHash('sha256').update(text).digest('hex');
+  if (!force && hash === lastExternalHash && folder === lastExternalFolder &&
+      cfg.lastExternalStatus && cfg.lastExternalStatus.ok) {
+    return { configured: true, ok: true, error: null, at: cfg.lastExternalBackupAt || at, skipped: true };
+  }
+  try {
+    let isDir = false;
+    try { isDir = fs.statSync(folder).isDirectory(); } catch (e) { isDir = false; }
+    if (!isDir) {
+      throw new Error('Backup folder not found (drive unplugged or Google Drive not running?): ' + folder);
+    }
+    atomicWrite(path.join(folder, B.externalBackupName()), text);
+    atomicWrite(path.join(folder, B.EXTERNAL_LATEST_NAME), text);
+    B.filesToPrune(fs.readdirSync(folder), EXTERNAL_BACKUP_KEEP, B.EXTERNAL_BACKUP_RE)
+      .forEach((old) => { try { fs.unlinkSync(path.join(folder, old)); } catch (e) { /* ignore */ } });
+    lastExternalHash = hash;
+    lastExternalFolder = folder;
+    writeConfig({ lastExternalBackupAt: at, lastExternalStatus: { ok: true, error: null, at } });
+    return { configured: true, ok: true, error: null, at };
+  } catch (e) {
+    const error = e && e.message ? e.message : String(e);
+    writeConfig({ lastExternalStatus: { ok: false, error, at } });
+    return { configured: true, ok: false, error, at };
+  }
+}
+
+function readCurrentDataText() {
+  const file = dataFile();
+  if (!fs.existsSync(file)) return null;
+  const text = fs.readFileSync(file, 'utf8');
+  return B.isValidShopDataText(text) ? text : null;
 }
 
 function createWindow() {
@@ -56,24 +153,117 @@ app.whenReady().then(() => {
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
+/* Load shop data. Returns null on true first run, otherwise
+   {text, recovered:{name,date}|null, corrupt:boolean}.
+   If the main file is missing/corrupt but a valid local auto-backup
+   exists, the newest valid backup is restored automatically. */
 ipcMain.handle('data:load', () => {
+  const file = dataFile();
+  let mainText = null;
+  let corrupt = false;
   try {
-    const file = dataFile();
-    if (!fs.existsSync(file)) return null;
-    return fs.readFileSync(file, 'utf8');
-  } catch (e) { return null; }
+    if (fs.existsSync(file)) {
+      mainText = fs.readFileSync(file, 'utf8');
+      if (!B.isValidShopDataText(mainText)) { corrupt = true; mainText = null; }
+    }
+  } catch (e) { corrupt = true; mainText = null; }
+  if (mainText) return { text: mainText, recovered: null, corrupt: false };
+
+  /* Try recovery from local auto-backups (newest valid first). */
+  try {
+    const dir = backupDir();
+    if (fs.existsSync(dir)) {
+      const candidates = fs.readdirSync(dir)
+        .filter((f) => B.LOCAL_BACKUP_RE.test(f))
+        .map((f) => {
+          const full = path.join(dir, f);
+          let text = null, modified = '';
+          try { text = fs.readFileSync(full, 'utf8'); } catch (e) { /* skip */ }
+          try { modified = fs.statSync(full).mtime.toISOString(); } catch (e) { /* skip */ }
+          return { name: f, text, modified };
+        });
+      const recovered = B.selectRecoveryBackup(candidates);
+      if (recovered) {
+        if (corrupt) {
+          /* Keep the damaged file aside instead of destroying it. */
+          try {
+            fs.renameSync(file, file.replace(/\.json$/,
+              '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'));
+          } catch (e) { /* ignore */ }
+        }
+        try { atomicWrite(file, recovered.text); } catch (e) { /* still return text */ }
+        return {
+          text: recovered.text,
+          recovered: { name: recovered.name, date: recovered.date },
+          corrupt
+        };
+      }
+    }
+  } catch (e) { /* fall through */ }
+
+  if (!corrupt && !fs.existsSync(file)) return null; // true first run
+  if (corrupt) {
+    /* Preserve the damaged file; a fresh save must not destroy it. */
+    try {
+      fs.renameSync(file, file.replace(/\.json$/,
+        '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'));
+    } catch (e) { /* ignore */ }
+  }
+  return { text: null, recovered: null, corrupt: true };
 });
 
 ipcMain.handle('data:save', (_event, text) => {
   if (typeof text !== 'string' || text.length > 50 * 1024 * 1024) throw new Error('Invalid data');
-  JSON.parse(text); // validate before writing
+  if (!B.isValidShopDataText(text)) throw new Error('Invalid data');
   atomicWrite(dataFile(), text);
   autoBackup(text);
-  return true;
+  /* External copy must never fail the save itself. */
+  const external = writeExternalBackup(text, false);
+  return { ok: true, external };
 });
 
+/* ---------- External backup folder IPC ---------- */
+ipcMain.handle('backup:chooseFolder', async () => {
+  const cfg = readConfig();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose backup folder (Google Drive / OneDrive / USB)',
+    defaultPath: cfg.backupFolder || undefined,
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (result.canceled || !result.filePaths.length) {
+    return { canceled: true, info: folderInfo(), external: null };
+  }
+  writeConfig({ backupFolder: result.filePaths[0], lastExternalStatus: null });
+  lastExternalHash = '';
+  /* Back up current data immediately so setup is complete in one step. */
+  const text = readCurrentDataText();
+  const external = text ? writeExternalBackup(text, true) : null;
+  return { canceled: false, info: folderInfo(), external };
+});
+
+ipcMain.handle('backup:folderInfo', () => folderInfo());
+
+ipcMain.handle('backup:now', () => {
+  const cfg = readConfig();
+  if (!cfg.backupFolder) {
+    return { ok: false, error: 'No backup folder set. Choose one first.', info: folderInfo() };
+  }
+  const text = readCurrentDataText();
+  if (!text) return { ok: false, error: 'No saved shop data to back up yet.', info: folderInfo() };
+  const external = writeExternalBackup(text, true);
+  return { ok: external.ok, error: external.error, external, info: folderInfo() };
+});
+
+ipcMain.handle('backup:clearFolder', () => {
+  writeConfig({ backupFolder: null, lastExternalStatus: null });
+  lastExternalHash = '';
+  lastExternalFolder = '';
+  return { info: folderInfo() };
+});
+
+/* ---------- Manual export / import (plain + encrypted) ---------- */
 ipcMain.handle('backup:export', async (_event, text) => {
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = B.dateStamp();
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Export backup',
     defaultPath: 'afzal-shop-backup-' + stamp + '.json',
@@ -81,19 +271,57 @@ ipcMain.handle('backup:export', async (_event, text) => {
   });
   if (result.canceled || !result.filePath) return { canceled: true };
   atomicWrite(result.filePath, String(text));
-  return { canceled: false, filePath: result.filePath };
+  writeConfig({ lastExportAt: new Date().toISOString() });
+  return { canceled: false, filePath: result.filePath, info: folderInfo() };
+});
+
+ipcMain.handle('backup:exportEncrypted', async (_event, payload) => {
+  const text = payload && payload.text;
+  const password = payload && payload.password;
+  if (!B.isValidShopDataText(String(text || ''))) throw new Error('Invalid data');
+  /* Throws a clear error if the password is too short. */
+  const envelope = backupCrypto.encryptText(String(text), String(password || ''));
+  const stamp = B.dateStamp();
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export encrypted backup',
+    defaultPath: 'afzal-shop-backup-' + stamp + '.afzalbackup',
+    filters: [{ name: 'Encrypted Afzal backup', extensions: ['afzalbackup'] }]
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  atomicWrite(result.filePath, envelope);
+  writeConfig({ lastExportAt: new Date().toISOString() });
+  return { canceled: false, filePath: result.filePath, info: folderInfo() };
 });
 
 ipcMain.handle('backup:import', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Import backup',
     properties: ['openFile'],
-    filters: [{ name: 'JSON backup', extensions: ['json'] }]
+    filters: [
+      { name: 'Afzal Shop Manager backup', extensions: ['json', 'afzalbackup'] },
+      { name: 'All files', extensions: ['*'] }
+    ]
   });
   if (result.canceled || !result.filePaths.length) return { canceled: true };
   const text = fs.readFileSync(result.filePaths[0], 'utf8');
-  JSON.parse(text);
-  return { canceled: false, text, filePath: result.filePaths[0] };
+  if (backupCrypto.isEncryptedBackup(text)) {
+    /* Renderer asks for the password, then calls backup:decrypt. */
+    return { canceled: false, encrypted: true, text, filePath: result.filePaths[0] };
+  }
+  if (!B.isValidShopDataText(text)) {
+    throw new Error('This does not look like an Afzal Shop Manager backup.');
+  }
+  return { canceled: false, encrypted: false, text, filePath: result.filePaths[0] };
+});
+
+ipcMain.handle('backup:decrypt', (_event, payload) => {
+  const text = backupCrypto.decryptText(
+    String((payload && payload.text) || ''),
+    String((payload && payload.password) || ''));
+  if (!B.isValidShopDataText(text)) {
+    throw new Error('Decrypted file does not look like shop data.');
+  }
+  return { text };
 });
 
 ipcMain.handle('file:saveText', async (_event, payload) => {
@@ -107,16 +335,4 @@ ipcMain.handle('file:saveText', async (_event, payload) => {
   return { canceled: false, filePath: result.filePath };
 });
 
-ipcMain.handle('backup:info', () => {
-  try {
-    const dir = backupDir();
-    if (!fs.existsSync(dir)) return { count: 0, latest: null, folder: dir };
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
-    let latest = null;
-    if (files.length) {
-      const f = files[files.length - 1];
-      latest = { name: f, modified: fs.statSync(path.join(dir, f)).mtime.toISOString() };
-    }
-    return { count: files.length, latest, folder: dir };
-  } catch (e) { return { count: 0, latest: null, folder: backupDir() }; }
-});
+ipcMain.handle('backup:info', () => localBackupInfo());

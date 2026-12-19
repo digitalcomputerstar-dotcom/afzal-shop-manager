@@ -13,7 +13,7 @@ function defaultState() {
     settings: { shopName: '', owner: '', phone: '', address: '', currency: 'Rs.',
       taxPercent: 0, receiptFooter: 'Thank you for shopping with us!', paperSize: '80mm',
       allowNegativeStock: false, loginLock: false, theme: 'light', sidebarCollapsed: false,
-      priceMode: 'retail' },
+      priceMode: 'retail', backupBannerDismissedOn: '', lastExportAt: '' },
     products: [], customers: [], suppliers: [], sales: [], returns: [],
     purchases: [], expenses: [], users: [], heldBills: [], stockLog: [],
     customerPayments: [], supplierPayments: [],
@@ -28,6 +28,9 @@ let pos = { customerId: '', discount: 0, taxOn: true, method: 'Cash', paid: '', 
 let filters = { salesQ: '', prodQ: '', prodCat: '', prodLow: false, custQ: '', suppQ: '', stockLogQ: '',
   reportRange: 'month', reportFrom: '', reportTo: '' };
 let purchaseDraft = null;
+let backupStatus = null; /* from main-process config: folder, last backup/export */
+let externalWarned = false; /* warn once per failure streak, not on every save */
+let recoveredInfo = null; /* set when data was auto-recovered from a backup */
 
 const money = (v) => C.formatMoney(v, S.settings.currency || 'Rs.');
 const today = () => C.todayStr();
@@ -86,18 +89,46 @@ function save() {
   saveTimer = setTimeout(async () => {
     const text = JSON.stringify(S);
     try {
-      if (window.shopApi) await window.shopApi.saveData(text);
-      else localStorage.setItem('afzal-shop-data', text);
+      if (window.shopApi) {
+        const result = await window.shopApi.saveData(text);
+        const ext = result && result.external;
+        if (ext && ext.configured) {
+          if (backupStatus) {
+            backupStatus.lastExternalStatus = { ok: ext.ok, error: ext.error, at: ext.at };
+            if (ext.ok) backupStatus.lastExternalBackupAt = ext.at;
+          }
+          if (!ext.ok && !externalWarned) {
+            externalWarned = true;
+            toast('Saved on this PC, but the backup folder copy failed: ' + ext.error, true);
+          }
+          if (ext.ok) externalWarned = false;
+        }
+      } else localStorage.setItem('afzal-shop-data', text);
       const ind2 = $('#save-ind');
       if (ind2) { ind2.textContent = 'Saved'; ind2.classList.remove('busy'); }
     } catch (e) { toast('Could not save data: ' + e.message, true); }
   }, 150);
 }
+async function refreshBackupStatus() {
+  if (!window.shopApi || !window.shopApi.backupFolderInfo) return;
+  try { backupStatus = await window.shopApi.backupFolderInfo(); } catch (e) { /* keep old */ }
+}
 async function loadState() {
   try {
     let text = null;
-    if (window.shopApi) text = await window.shopApi.loadData();
-    else text = localStorage.getItem('afzal-shop-data');
+    if (window.shopApi) {
+      const result = await window.shopApi.loadData();
+      if (typeof result === 'string') text = result; /* older shape */
+      else if (result && typeof result === 'object') {
+        text = result.text || null;
+        if (result.recovered) recoveredInfo = result.recovered;
+        else if (result.corrupt && !text) {
+          setTimeout(() => toast(
+            'Saved data was damaged and no valid backup was found. Starting fresh — ' +
+            'import a backup from Settings if you have one.', true), 300);
+        }
+      }
+    } else text = localStorage.getItem('afzal-shop-data');
     if (text) {
       const parsed = JSON.parse(text);
       S = Object.assign(defaultState(), parsed);
@@ -310,6 +341,35 @@ function head(title, sub, actionsHtml) {
 }
 
 /* ---------- Dashboard ---------- */
+function backupBannerHtml(admin) {
+  if (!admin || !window.shopApi || !backupStatus) return '';
+  if (S.settings.backupBannerDismissedOn === today()) return '';
+  const info = {
+    folder: backupStatus.folder,
+    lastExternalBackupAt: backupStatus.lastExternalBackupAt,
+    lastExportAt: backupStatus.lastExportAt || S.settings.lastExportAt || null
+  };
+  const r = C.backupReminderNeeded(info);
+  if (!r.needed) return '';
+  const messages = {
+    'no-folder': 'Protect your shop data for lifetime: choose a Google Drive, OneDrive or USB ' +
+      'backup folder once, and a backup copy will be saved there automatically every day. ' +
+      'If this PC is ever lost or damaged, restore everything on any PC.',
+    'never-backed-up': 'Your backup folder is set, but no backup copy has reached it yet. ' +
+      'Check the folder (Google Drive running / USB plugged in), then use Backup now.',
+    'stale': 'Your last backup-folder copy is more than 7 days old' +
+      (backupStatus.lastExternalBackupAt
+        ? ' (' + new Date(backupStatus.lastExternalBackupAt).toLocaleString() + ')' : '') +
+      '. Check Google Drive / USB, then use Backup now.',
+    'never-exported': 'Good: daily backup copies are going to your backup folder. ' +
+      'Export one extra backup file as well, so you always have a copy you can carry anywhere.'
+  };
+  return '<div class="backup-banner">' + icon('alert', 'ic-lg') +
+    '<div class="backup-banner-text"><b>Data safety</b><div>' +
+    esc(messages[r.reason] || messages['no-folder']) + '</div></div>' +
+    '<button class="btn primary sm" data-act="backup-settings">Set up backup</button>' +
+    '<button class="x-btn" data-act="backup-banner-dismiss" aria-label="Dismiss for today">&times;</button></div>';
+}
 function viewDashboard(el) {
   const t = today(), monthStart = t.slice(0, 8) + '01';
   const day = C.aggregateReports(S, t, t);
@@ -342,6 +402,7 @@ function viewDashboard(el) {
   el.innerHTML = head('Dashboard', S.settings.shopName + ' · ' + new Date().toLocaleDateString('en-GB',
       { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
       '<button class="btn primary" data-act="nav" data-page="pos">+ New Bill (F2)</button>') +
+    backupBannerHtml(admin) +
     '<div class="cards">' +
       card('Today sales', money(day.netSales), day.salesCount + ' invoice(s)', false, 'receipt') +
       card('This month sales', money(month.netSales), month.salesCount + ' invoice(s)', false, 'calendar') +
@@ -1083,6 +1144,50 @@ function userFormModal() {
     save(); closeModal(); render(); toast('User added.');
   });
 }
+function fmtWhen(iso) {
+  return iso ? new Date(iso).toLocaleString() : 'Never';
+}
+function dataSafetyHtml() {
+  const b = backupStatus;
+  const folder = b && b.folder ? b.folder : null;
+  const status = b && b.lastExternalStatus;
+  const local = b && b.local;
+  let statusBadge = '<span class="badge grey">Not set up</span>';
+  if (folder && status && status.ok) statusBadge = '<span class="badge green">OK</span>';
+  else if (folder && status && !status.ok) statusBadge = '<span class="badge red">Failed</span>';
+  else if (folder) statusBadge = '<span class="badge amber">Waiting for first backup</span>';
+  return '<div class="panel" id="data-safety"><h2>Data safety — lifetime backup</h2>' +
+    '<p class="muted">Choose a <b>Google Drive</b>, <b>OneDrive</b> or <b>USB</b> folder once. ' +
+    'Every day the app automatically copies your backup there (<b>afzal-shop-latest.json</b> plus ' +
+    'dated copies, last 30 kept). If this PC is lost or damaged, install the app on any PC and ' +
+    '<b>Import backup</b> from that folder — your full shop data comes back, any time.</p>' +
+    '<p class="small"><b>Backup folder:</b> ' +
+      (folder ? esc(folder) + (b.exists ? '' : ' <span class="red">(not found — drive unplugged?)</span>')
+        : '<span class="muted">Not set</span>') + '<br>' +
+    '<b>Last backup-folder copy:</b> ' + esc(fmtWhen(b && b.lastExternalBackupAt)) + ' ' + statusBadge +
+      (status && !status.ok && status.error
+        ? '<br><span class="red small">' + esc(status.error) + '</span>' : '') + '<br>' +
+    '<b>Local auto-backups (this PC):</b> ' +
+      (local && local.count
+        ? local.count + ' file(s), latest ' + esc(local.latest.name) +
+          ' (' + esc(fmtWhen(local.latest.modified)) + '), last 30 days kept'
+        : 'none yet — created when data is saved') + '<br>' +
+    '<b>Last manual export:</b> ' +
+      esc(fmtWhen((b && b.lastExportAt) || S.settings.lastExportAt || null)) + '</p>' +
+    '<div class="toolbar">' +
+      '<button class="btn primary" data-act="backup-choose-folder">' +
+        (folder ? 'Change backup folder' : 'Choose backup folder') + '</button>' +
+      (folder ? '<button class="btn" data-act="backup-now">Backup now</button>' +
+        '<button class="btn ghost-danger" data-act="backup-clear-folder">Remove folder</button>' : '') +
+    '</div>' +
+    '<div class="toolbar"><button class="btn" data-act="backup-export">Export backup</button>' +
+    '<button class="btn" data-act="backup-export-encrypted">Export encrypted backup</button>' +
+    '<button class="btn" data-act="backup-import">Import backup</button></div>' +
+    '<p class="muted small">Folder copies are plain backup files inside your own Drive/USB folder, ' +
+    'protected by your Google/Microsoft account — keep that account password safe. ' +
+    'For extra protection, <b>Export encrypted backup</b> locks a copy with a password only you know ' +
+    '(the password is never stored; without it the file cannot be opened).</p></div>';
+}
 function viewSettings(el) {
   const s = S.settings;
   el.innerHTML = head('Settings', 'Shop details, receipt, backup and data tools') +
@@ -1105,18 +1210,13 @@ function viewSettings(el) {
   '<div class="field"><label class="checkline"><input type="checkbox" name="allowNegativeStock"' +
     (s.allowNegativeStock ? ' checked' : '') + '> Allow selling more than available stock</label></div>' +
   '<button class="btn primary" type="submit">Save settings</button></form></div>' +
-  '<div><div class="panel"><h2>Backup</h2>' +
-    '<p class="muted">Your data is saved on this PC. An automatic backup is kept for each of the last 7 days. ' +
-    'Export a backup file regularly and keep it somewhere safe (USB / Google Drive).</p>' +
-    '<p id="backup-info" class="small muted">Checking auto-backups…</p>' +
-    '<div class="toolbar"><button class="btn primary" data-act="backup-export">Export backup</button>' +
-    '<button class="btn" data-act="backup-import">Import backup</button></div></div>' +
+  '<div>' + dataSafetyHtml() +
   '<div class="panel"><h2>Data tools</h2>' +
     '<div class="toolbar"><button class="btn" data-act="demo-data">Load demo data</button>' +
     '<button class="btn ghost-danger" data-act="reset-data">Reset all data</button></div>' +
     '<p class="muted small">Demo data adds sample products, customers and a supplier so you can explore. ' +
     'Reset removes everything and starts fresh.</p></div>' +
-  '<div class="panel"><h2>About</h2><p><b>Afzal Shop Manager</b> v1.0.0<br>' +
+  '<div class="panel"><h2>About</h2><p><b>Afzal Shop Manager</b> v1.0.1<br>' +
     '<span class="muted">Billing, inventory, udhaar, purchases, expenses and reports — all features enabled, fully offline.</span></p></div>' +
   '</div></div>';
   $('#settings-form').addEventListener('submit', (e) => {
@@ -1129,18 +1229,12 @@ function viewSettings(el) {
       allowNegativeStock: !!d.allowNegativeStock, theme: d.theme || 'light' });
     save(); render(); toast('Settings saved.');
   });
-  if (window.shopApi) {
-    window.shopApi.backupInfo().then((info) => {
-      const el2 = $('#backup-info');
-      if (el2) el2.textContent = info.count
-        ? 'Auto-backups: ' + info.count + ' file(s). Latest: ' + info.latest.name +
-          ' (' + new Date(info.latest.modified).toLocaleString() + ')'
-        : 'No auto-backup yet — one is created when data is saved.';
-    }).catch(() => {});
-  } else {
-    const el2 = $('#backup-info');
-    if (el2) el2.textContent = 'Auto-backup runs in the installed Windows app.';
-  }
+  /* Refresh backup status in place (no full re-render, so unsaved
+     shop-settings edits are not lost). */
+  refreshBackupStatus().then(() => {
+    const panel = $('#data-safety');
+    if (panel && page === 'settings') panel.outerHTML = dataSafetyHtml();
+  });
 }
 
 /* ---------- Demo data ---------- */
@@ -1177,7 +1271,13 @@ function loadDemoData() {
 
 /* ---------- Global actions ---------- */
 const ACTIONS = {
-  'nav': (el) => { page = el.dataset.page; render(); },
+  'nav': (el) => {
+    page = el.dataset.page;
+    render();
+    if (page === 'dashboard') {
+      refreshBackupStatus().then(() => { if (page === 'dashboard') render(); });
+    }
+  },
   'set-theme': (el) => { S.settings.theme = el.dataset.theme; applyTheme(); save(); render(); },
   'toggle-sidebar': () => { S.settings.sidebarCollapsed = !S.settings.sidebarCollapsed; save(); render(); },
   'logout': () => { sessionUser = null; cart = []; render(); },
@@ -1511,16 +1611,95 @@ const ACTIONS = {
   },
 
   /* Settings / backup / data */
+  'backup-settings': async () => {
+    page = 'settings';
+    await refreshBackupStatus();
+    render();
+    const panel = $('#data-safety');
+    if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
+  'backup-banner-dismiss': () => {
+    S.settings.backupBannerDismissedOn = today();
+    save(); render();
+  },
+  'backup-choose-folder': async () => {
+    if (!window.shopApi) return toast('Backup folder works in the installed Windows app.', true);
+    try {
+      const r = await window.shopApi.chooseBackupFolder();
+      if (r.canceled) return;
+      backupStatus = r.info;
+      externalWarned = false;
+      render();
+      if (r.external && r.external.ok) {
+        toast('Backup folder set. First backup copy saved there — your data is now protected.');
+      } else if (r.external && !r.external.ok) {
+        toast('Folder set, but the first backup copy failed: ' + r.external.error, true);
+      } else {
+        toast('Backup folder set. A copy will be saved there on every save.');
+      }
+    } catch (e) { toast('Could not set backup folder: ' + e.message, true); }
+  },
+  'backup-now': async () => {
+    if (!window.shopApi) return toast('Backup works in the installed Windows app.', true);
+    try {
+      const r = await window.shopApi.backupNow();
+      backupStatus = r.info;
+      render();
+      if (r.ok) toast('Backup copy saved to your backup folder.');
+      else toast('Backup failed: ' + r.error, true);
+    } catch (e) { toast('Backup failed: ' + e.message, true); }
+  },
+  'backup-clear-folder': () => confirmDialog('Remove backup folder?',
+    'Automatic backup copies will stop. Existing copies in that folder stay untouched, ' +
+    'and local auto-backups on this PC continue.', 'Remove folder', async () => {
+      try {
+        const r = await window.shopApi.clearBackupFolder();
+        backupStatus = r.info;
+        render(); toast('Backup folder removed.');
+      } catch (e) { toast(e.message, true); }
+    }),
+  'backup-export-encrypted': () => {
+    if (!window.shopApi) return toast('Encrypted backup works in the installed Windows app.', true);
+    openModal(modalHead('Export encrypted backup') +
+      '<p class="muted">The backup file will be locked with your password (AES-256). ' +
+      'Keep the password safe — it is never stored, and without it the file cannot be opened.</p>' +
+      '<form id="enc-export-form">' +
+      field('Backup password (6+ characters) *', inp('password', '', 'password', 'required autocomplete="new-password"')) +
+      field('Type password again *', inp('confirm', '', 'password', 'required autocomplete="new-password"')) +
+      '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+      '<button class="btn primary" type="submit">Export encrypted backup</button></div></form>');
+    $('#enc-export-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (String(d.password).length < 6) return toast('Password must be at least 6 characters.', true);
+      if (d.password !== d.confirm) return toast('Passwords do not match. Type them again.', true);
+      try {
+        const r = await window.shopApi.exportEncryptedBackup(JSON.stringify(S, null, 2), d.password);
+        if (r.canceled) return;
+        backupStatus = r.info || backupStatus;
+        closeModal(); render();
+        toast('Encrypted backup exported: ' + r.filePath);
+      } catch (err) { toast('Export failed: ' + err.message, true); }
+    });
+  },
   'backup-export': async () => {
     const text = JSON.stringify(S, null, 2);
     if (window.shopApi) {
-      const r = await window.shopApi.exportBackup(text);
-      if (!r.canceled) toast('Backup exported: ' + r.filePath);
+      try {
+        const r = await window.shopApi.exportBackup(text);
+        if (!r.canceled) {
+          backupStatus = r.info || backupStatus;
+          render();
+          toast('Backup exported: ' + r.filePath);
+        }
+      } catch (e) { toast('Export failed: ' + e.message, true); }
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
       a.download = 'afzal-shop-backup-' + today() + '.json'; a.click();
       URL.revokeObjectURL(a.href);
+      S.settings.lastExportAt = new Date().toISOString();
+      save();
     }
   },
   'backup-import': async () => {
@@ -1542,13 +1721,39 @@ const ACTIONS = {
     if (window.shopApi) {
       try {
         const r = await window.shopApi.importBackup();
-        if (!r.canceled) applyImport(r.text);
+        if (r.canceled) return;
+        if (!r.encrypted) return applyImport(r.text);
+        /* Encrypted backup: ask for its password. Wrong password =
+           clear error and no data change; modal stays open to retry. */
+        openModal(modalHead('Encrypted backup') +
+          '<p class="muted">This backup is password-protected. Enter its password to import it.</p>' +
+          '<form id="enc-import-form">' +
+          field('Backup password *', inp('password', '', 'password', 'required autocomplete="current-password"')) +
+          '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+          '<button class="btn primary" type="submit">Unlock &amp; import</button></div></form>');
+        $('#enc-import-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const d = formData(e.target);
+          try {
+            const dec = await window.shopApi.decryptBackup(r.text, d.password);
+            closeModal();
+            applyImport(dec.text);
+          } catch (err) {
+            toast('Import failed: ' + err.message + ' Your current data is unchanged.', true);
+          }
+        });
       } catch (e) { toast('Import failed: ' + e.message, true); }
     } else {
       const input = document.createElement('input');
-      input.type = 'file'; input.accept = '.json';
+      input.type = 'file'; input.accept = '.json,.afzalbackup';
       input.addEventListener('change', () => {
-        if (input.files[0]) input.files[0].text().then(applyImport);
+        if (!input.files[0]) return;
+        input.files[0].text().then((text) => {
+          if (text.includes('afzal-shop-encrypted-backup')) {
+            return toast('Encrypted backups can be imported in the installed Windows app.', true);
+          }
+          applyImport(text);
+        });
       });
       input.click();
     }
@@ -1629,4 +1834,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeModal();
 });
 
-loadState().then(render);
+loadState().then(async () => {
+  await refreshBackupStatus();
+  render();
+  if (recoveredInfo) {
+    toast('Your data file was damaged, so it was recovered automatically from the backup dated ' +
+      (recoveredInfo.date || recoveredInfo.name) + '.');
+    recoveredInfo = null;
+  }
+});

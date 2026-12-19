@@ -11,9 +11,9 @@ everything below works out of the box, in PKR (or any currency symbol you set).
 
 ### 👉 [Download the latest release](https://github.com/digitalcomputerstar-dotcom/afzal-shop-manager/releases/latest)
 
-- **Installer** (`Afzal Shop Manager-1.0.0-x64.exe`) — recommended; adds
+- **Installer** (`Afzal Shop Manager-1.0.1-x64.exe`) — recommended; adds
   Desktop and Start Menu shortcuts.
-- **Portable** (`Afzal Shop Manager-1.0.0-Portable.exe`) — runs without
+- **Portable** (`Afzal Shop Manager-1.0.1-Portable.exe`) — runs without
   installing, e.g. from a USB drive.
 
 **Install:** download the installer → double-click → follow the setup wizard →
@@ -95,17 +95,52 @@ name (and can load demo data to explore).
 - Local users: **Admin** and **Cashier**, optional PIN login lock
   (PINs stored only as SHA-256 hashes). Cashiers cannot open Settings/Users,
   delete products, void sales or see profit figures.
-- **Backup export/import** (JSON file) plus automatic daily backups
-  (last 7 kept on the PC)
+- **Lifetime data safety:** choose a Google Drive / OneDrive / USB backup
+  folder once and a backup copy is saved there automatically every day
+  (dated copies, last 30 kept) — restore your full shop on any PC, any time
+- **Encrypted backup export** (`.afzalbackup`, AES-256 + scrypt password
+  protection) plus plain JSON export/import
+- Automatic daily backups on the PC (last 30 kept) with **automatic
+  recovery** if the data file is ever damaged, and a dashboard reminder
+  if backups are not set up or go stale
 
-## Your data & backups
+## Your data & backups — secure for lifetime, access any time
 
-Everything is stored **only on your PC** — no cloud, no account. Data lives in
+Your shop data lives on your PC in
 `%APPDATA%\Afzal Shop Manager\afzal-shop-data.json` (paste that path into
 File Explorer's address bar), written atomically so a power cut cannot corrupt
-it. An automatic backup is kept for each of the last 7 days in the `backups`
-folder next to it. Use **Settings → Export backup** regularly and keep a copy
-on a USB drive or cloud storage; **Import backup** restores it on any PC.
+it. The app itself needs no internet and no account. To keep that data safe
+**for lifetime** and reachable **whenever you need it**, set up the backup
+folder once:
+
+1. Install **Google Drive for Desktop** (free) and sign in with your Google
+   account — or use OneDrive, which is already on most Windows PCs, or a USB
+   drive you keep plugged in.
+2. In the app open **Settings → Data safety → Choose backup folder** and pick
+   a folder inside Google Drive (e.g. `My Drive\Afzal Shop Backup`), OneDrive,
+   or your USB drive.
+3. Done. From then on, every save also copies a backup there automatically:
+   `afzal-shop-latest.json` (always your newest data) plus one dated file per
+   day, last 30 days kept. Google Drive uploads them to your account by itself.
+
+**Restore on any PC, any time:** install Afzal Shop Manager, sign in to the
+same Google Drive, then **Settings → Import backup** and choose
+`afzal-shop-latest.json`. Products, stock, bills, udhaar, everything comes
+back exactly as it was. The dashboard reminds you if no backup folder is set
+or the last copy is more than 7 days old.
+
+**Extra protection:** **Settings → Export encrypted backup** creates a
+password-locked `.afzalbackup` file (AES-256 encryption). Keep it anywhere —
+nobody can open it without your password, and the password is never stored.
+Plain **Export backup** / **Import backup** (JSON) also remain available.
+
+**Honest limits:** this is automatic backup + restore-anywhere, **not live
+multi-PC sync** — use the app on one shop PC, and restore from the backup if
+you move. The backup folder copies are plain files inside *your* Drive/USB
+folder, so keep your Google account password safe and turn on 2-step
+verification. If the PC's data file is ever damaged, the app automatically
+recovers from the newest valid local auto-backup (last 30 days kept on the PC)
+and tells you which date it recovered from.
 
 ## CSV import format
 

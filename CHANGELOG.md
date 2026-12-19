@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.0.1 — Lifetime data safety
+
+- **Backup folder (Google Drive / OneDrive / USB):** choose a folder once in
+  Settings → Data safety; every save automatically copies a backup there
+  (`afzal-shop-latest.json` + dated daily copies, last 30 kept), so shop data
+  survives PC loss and can be restored on any PC at any time via Import
+  backup. Backup status (last copy time, OK/failed) shown in Settings, with
+  **Backup now**, change/remove folder, and a one-time warning toast if a
+  copy fails (saving itself never fails because of the backup folder).
+- **Encrypted backup export/import:** password-protected `.afzalbackup`
+  files (scrypt key derivation + AES-256-GCM); wrong password or a tampered
+  file gives a clear error and changes nothing. The password is never stored.
+- **Corruption recovery:** if the main data file is missing or damaged, the
+  newest valid local auto-backup is restored automatically and the app tells
+  you which date it recovered from.
+- **Backup reminder:** dashboard banner (Admin only, dismissible for the day)
+  when no backup folder is set, the last folder copy is over 7 days old, or
+  a manual backup was never exported.
+- Local auto-backups now keep the **last 30 days** (was 7), each day's file
+  holding that day's latest state.
+
 ## v1.0.0 — First release
 
 - **Billing / POS:** product search, barcode/SKU entry, product grid, cart with
