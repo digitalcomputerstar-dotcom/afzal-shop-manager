@@ -295,25 +295,39 @@ html[data-theme="dark"] .toast{background:var(--accent-soft);color:var(--accent-
 .label-card .small{color:#3c4a57}
 .barcode-svg{display:block;width:100%;height:48px;margin:7px 0 3px;background:#fff}
 
-/* Print — always clean black on white, theme-independent */
+/* Print preview + print — always clean black on white, theme-independent.
+   The document rules below are shared by the in-app preview (.print-page),
+   the real print area (#print-area) and the hidden window used for
+   Save as PDF, so all three show exactly the same document. */
+.print-preview-wrap{background:#8a938f;border-radius:14px;padding:22px 14px;
+  max-height:62vh;overflow:auto}
+.print-page{background:#fff;color:#000;font-family:"Segoe UI",Arial,sans-serif;
+  width:210mm;max-width:100%;margin:0 auto;padding:10mm;box-sizing:border-box;
+  box-shadow:0 10px 34px rgba(0,0,0,.38)}
+.print-page.narrow{width:80mm;padding:4mm}
+.print-page *{color:#000!important;background:#fff!important;box-shadow:none!important}
+.print-page tr:hover td{background:#fff!important}
 #print-area{display:none}
+#print-area .receipt-80,.print-page .receipt-80{width:72mm;margin:0 auto;font-size:12px}
+#print-area .receipt-80 h2,.print-page .receipt-80 h2{text-align:center;font-size:16px;margin:0}
+#print-area .receipt-80 .c,.print-page .receipt-80 .c{text-align:center}
+#print-area .receipt-80 table,.print-page .receipt-80 table{font-size:12px}
+#print-area .receipt-80 th,#print-area .receipt-80 td,
+.print-page .receipt-80 th,.print-page .receipt-80 td{padding:3px 2px;border-bottom:1px dashed #999;text-transform:none;letter-spacing:0;position:static}
+#print-area .receipt-a4,.print-page .receipt-a4{width:100%;font-size:13px}
+#print-area .receipt-a4 h2,.print-page .receipt-a4 h2{font-size:20px;margin:0}
+#print-area .receipt-a4 th,#print-area .receipt-a4 td,
+.print-page .receipt-a4 th,.print-page .receipt-a4 td{padding:6px;border:1px solid #bbb;text-transform:none;position:static}
+#print-area .print-doc h2,.print-page .print-doc h2{margin-bottom:4px}
+#print-area .print-doc table th,#print-area .print-doc table td,
+.print-page .print-doc table th,.print-page .print-doc table td{border:1px solid #ccc;padding:6px;text-transform:none;position:static}
+#print-area .labels,.print-page .labels{grid-template-columns:repeat(3,1fr)}
+#print-area .label-card,.print-page .label-card{border:1px dashed #999}
+#print-area .barcode-svg,.print-page .barcode-svg{background:#fff!important}
 @media print{
   body{background:#fff!important;color:#000!important}
   #app,#modal-root,#toast-root{display:none!important}
   #print-area{display:block;background:#fff;color:#000;font-family:"Segoe UI",Arial,sans-serif}
   #print-area *{color:#000!important;background:#fff!important;box-shadow:none!important}
-  .receipt-80{width:72mm;margin:0 auto;font-size:12px}
-  .receipt-80 h2{text-align:center;font-size:16px;margin:0}
-  .receipt-80 .c{text-align:center}
-  .receipt-80 table{font-size:12px}
-  .receipt-80 th,.receipt-80 td{padding:3px 2px;border-bottom:1px dashed #999;text-transform:none;letter-spacing:0;position:static}
-  .receipt-a4{width:100%;font-size:13px}
-  .receipt-a4 h2{font-size:20px;margin:0}
-  .receipt-a4 th,.receipt-a4 td{padding:6px;border:1px solid #bbb;text-transform:none;position:static}
-  .print-doc h2{margin-bottom:4px}
-  .print-doc table th,.print-doc table td{border:1px solid #ccc;padding:6px;text-transform:none;position:static}
-  .labels{grid-template-columns:repeat(3,1fr)}
-  .label-card{border:1px dashed #999}
-  .barcode-svg{background:#fff!important}
   @page{margin:8mm}
 }

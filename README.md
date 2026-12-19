@@ -11,9 +11,9 @@ everything below works out of the box, in PKR (or any currency symbol you set).
 
 ### 👉 [Download the latest release](https://github.com/digitalcomputerstar-dotcom/afzal-shop-manager/releases/latest)
 
-- **Installer** (`Afzal Shop Manager-1.0.2-x64.exe`) — recommended; adds
+- **Installer** (`Afzal Shop Manager-1.0.3-x64.exe`) — recommended; adds
   Desktop and Start Menu shortcuts.
-- **Portable** (`Afzal Shop Manager-1.0.2-Portable.exe`) — runs without
+- **Portable** (`Afzal Shop Manager-1.0.3-Portable.exe`) — runs without
   installing, e.g. from a USB drive.
 
 **Install:** download the installer → double-click → follow the setup wizard →
@@ -53,7 +53,10 @@ name (and can load demo data to explore).
 - Walk-in or named customer, invoice discount, tax toggle
 - Payment by **Cash / Card / Bank / Udhaar**, amount paid + change calculation
 - **Hold bill** and resume held bills
-- Receipt printing: **80mm thermal** and **A4** layouts with shop header/footer
+- Receipt printing: **80mm thermal** and **A4** layouts with shop header/footer,
+  with an **in-app print preview** (see the exact bill before printing) and
+  **Save as PDF** from the preview — also for barcode labels, statements
+  and reports
 - Keyboard shortcuts: **F2** focus search, **F9** complete sale
 
 ### Sales history

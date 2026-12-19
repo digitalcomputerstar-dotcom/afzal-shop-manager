@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.3 — In-app print preview + Save as PDF
+
+- **Print preview:** receipts (80mm/A4), barcode labels, customer/supplier
+  statements and reports now open in an in-app preview first, showing the
+  exact document on a white page (80mm receipts at receipt width) before
+  anything is sent to the printer. This fixes the Windows print dialog's
+  "This app doesn't support print preview" dead end — the preview is now
+  inside the app, and pressing **Print** in the preview opens the normal
+  Windows printer dialog.
+- **Save as PDF:** the preview gains a **Save as PDF** button that saves
+  the document as a PDF file (A4, or 80mm-wide for thermal receipts),
+  named after the document (e.g. `Receipt INV-0001.pdf`) — handy for
+  WhatsApp-ing a bill or keeping digital copies.
+
 ## v1.0.2 — Login recovery (forgot PIN)
 
 - **Recovery code:** enabling the login lock (first-run setup or Users &

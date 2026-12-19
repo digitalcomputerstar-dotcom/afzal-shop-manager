@@ -182,9 +182,26 @@ function formData(form) {
 function emptyState(iconName, text) {
   return '<div class="empty"><div class="empty-ic">' + icon(iconName, 'ic-lg') + '</div><div>' + esc(text) + '</div></div>';
 }
-function printHtml(html) {
+/* In-app print preview. Electron's window.print() opens the Windows system
+   dialog, which shows "This app doesn't support print preview" — so the
+   document is previewed here first, exactly as it will print. The Print
+   button then runs the normal system print flow (#print-area is already
+   set and @media print hides everything else); Save as PDF goes through
+   the main process (hidden window + printToPDF). */
+let printPreview = null; /* {html, title, narrow} for the open preview */
+function printHtml(html, title) {
+  const narrow = html.indexOf('receipt-80') !== -1;
+  printPreview = { html, title: title || 'Print preview', narrow };
   $('#print-area').innerHTML = html;
-  setTimeout(() => window.print(), 60);
+  openModal(modalHead(printPreview.title) +
+    '<div class="print-preview-wrap"><div class="print-page' + (narrow ? ' narrow' : '') + '">' +
+    html + '</div></div>' +
+    '<p class="muted small">This is exactly what will print. Press Print to choose a printer, ' +
+    'or Save as PDF to keep a PDF copy.</p>' +
+    '<div class="modal-foot">' +
+    '<button class="btn" data-act="close-modal">Close</button>' +
+    '<button class="btn" data-act="print-pdf">Save as PDF</button>' +
+    '<button class="btn primary" data-act="print-now">Print</button></div>', true);
 }
 async function sha256Hex(text) {
   try {
@@ -753,7 +770,7 @@ function receiptHtml(sale) {
     '<table><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amt</th></tr>' +
     rows + totals + '</table><div class="c">' + esc(s.receiptFooter) + '<br>Powered by Afzal Shop Manager</div></div>';
 }
-function printReceipt(sale) { printHtml(receiptHtml(sale)); }
+function printReceipt(sale) { printHtml(receiptHtml(sale), 'Receipt ' + sale.invoiceNo); }
 
 /* ---------- Sales history ---------- */
 function viewSales(el) {
@@ -1499,6 +1516,19 @@ const ACTIONS = {
   },
   'confirm-yes': () => { const cb = confirmCb; confirmCb = null; closeModal(); if (cb) cb(); },
 
+  /* Print preview */
+  'print-now': () => { if (printPreview) window.print(); },
+  'print-pdf': async () => {
+    if (!printPreview) return;
+    if (!window.shopApi || !window.shopApi.savePdf)
+      return toast('Save as PDF is available in the desktop app.', true);
+    try {
+      const result = await window.shopApi.savePdf(
+        printPreview.html, printPreview.title, printPreview.narrow);
+      if (result && !result.canceled) toast('PDF saved: ' + result.filePath);
+    } catch (e) { toast('Could not save PDF: ' + e.message, true); }
+  },
+
   /* POS */
   'pos-add': (el) => { const p = byId(S.products, el.dataset.id); if (p) addToCart(p); },
   'pos-mode': (el) => {
@@ -1660,7 +1690,7 @@ const ACTIONS = {
       '<div class="labels">' + S.products.map((p) =>
         '<div class="label-card"><b>' + esc(p.name) + '</b><br>' + esc(S.settings.shopName) +
         barcodeBars(p.barcode) + '<div class="small">' + esc(p.barcode) + '</div><b>' +
-        esc(money(p.salePrice)) + '</b></div>').join('') + '</div></div>');
+        esc(money(p.salePrice)) + '</b></div>').join('') + '</div></div>', 'Barcode labels');
   },
 
   /* Purchases */
@@ -1743,7 +1773,8 @@ const ACTIONS = {
         '</td><td class="num">' + (r.debit ? esc(money(r.debit)) : '—') +
         '</td><td class="num">' + (r.credit ? esc(money(r.credit)) : '—') +
         '</td><td class="num">' + esc(money(r.balance)) + '</td></tr>').join('') +
-      '</table><p><b>Current balance: ' + esc(money(bal)) + '</b> · Printed ' + today() + '</p></div>');
+      '</table><p><b>Current balance: ' + esc(money(bal)) + '</b> · Printed ' + today() + '</p></div>',
+      (kind === 'customer' ? 'Udhaar statement' : 'Supplier statement') + ' — ' + party.name);
   },
 
   /* Expenses */
@@ -1795,7 +1826,7 @@ const ACTIONS = {
       '</table><h3>Top products</h3><table><tr><th>Product</th><th class="num">Qty</th><th class="num">Amount</th></tr>' +
       r.topProducts.map((p) => '<tr><td>' + esc(p.name) + '</td><td class="num">' + p.qty +
         '</td><td class="num">' + esc(money(p.amount)) + '</td></tr>').join('') +
-      '</table><p class="small">Printed ' + today() + ' · Afzal Shop Manager</p></div>');
+      '</table><p class="small">Printed ' + today() + ' · Afzal Shop Manager</p></div>', 'Report ' + from + ' to ' + to);
   },
 
   /* Users */

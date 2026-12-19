@@ -336,3 +336,52 @@ ipcMain.handle('file:saveText', async (_event, payload) => {
 });
 
 ipcMain.handle('backup:info', () => localBackupInfo());
+
+/* ---------- Save as PDF (from the in-app print preview) ----------
+   Renders only the document in a hidden window with the app stylesheet,
+   so the PDF matches the preview/print output and never includes the
+   app UI or the preview modal. */
+ipcMain.handle('print:savePdf', async (_event, payload) => {
+  const html = String((payload && payload.html) || '');
+  if (!html || html.length > 20 * 1024 * 1024) throw new Error('Nothing to save.');
+  const narrow = !!(payload && payload.narrow);
+  const base = String((payload && payload.title) || 'document')
+    .replace(/[\\/:*?"<>|]/g, '_').trim() || 'document';
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save as PDF',
+    defaultPath: base + '.pdf',
+    filters: [{ name: 'PDF', extensions: ['pdf'] }]
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+
+  let css = '';
+  try { css = fs.readFileSync(path.join(__dirname, 'styles.css'), 'utf8'); } catch (e) { /* plain */ }
+  const doc = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>' + css +
+    'body{margin:0;background:#fff}' +
+    '.print-page{box-shadow:none;margin:0;width:auto;max-width:none;padding:0}' +
+    '.print-page.narrow{width:72mm}' +
+    '</style></head><body><div class="print-page' + (narrow ? ' narrow' : '') + '">' +
+    html + '</div></body></html>';
+  const tmpFile = path.join(app.getPath('temp'),
+    'afzal-shop-print-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.html');
+  fs.writeFileSync(tmpFile, doc, 'utf8');
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  try {
+    await win.loadFile(tmpFile);
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: narrow ? { width: 80000, height: 297000 } : 'A4',
+      margins: narrow
+        ? { marginType: 'custom', top: 0.15, bottom: 0.15, left: 0.15, right: 0.15 }
+        : { marginType: 'custom', top: 0.35, bottom: 0.35, left: 0.35, right: 0.35 }
+    });
+    fs.writeFileSync(result.filePath, pdf);
+    return { canceled: false, filePath: result.filePath };
+  } finally {
+    if (!win.isDestroyed()) win.close();
+    try { fs.unlinkSync(tmpFile); } catch (e) { /* ignore */ }
+  }
+});

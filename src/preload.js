@@ -15,5 +15,7 @@ contextBridge.exposeInMainWorld('shopApi', {
   backupNow: () => ipcRenderer.invoke('backup:now'),
   clearBackupFolder: () => ipcRenderer.invoke('backup:clearFolder'),
   saveTextFile: (name, text) => ipcRenderer.invoke('file:saveText', { name, text }),
-  backupInfo: () => ipcRenderer.invoke('backup:info')
+  backupInfo: () => ipcRenderer.invoke('backup:info'),
+  savePdf: (html, title, narrow) =>
+    ipcRenderer.invoke('print:savePdf', { html, title, narrow: !!narrow })
 });
